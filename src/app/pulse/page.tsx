@@ -6,7 +6,8 @@
    Struktur (sama di setiap survei, supaya tidak perlu belajar ulang):
      Ikhtisar  → tiga survei dalam satu layar untuk bulan terbaru
      Survei    → Pulse Office · SPG → SPV · 360 SPV   (Arsip: survei lama/sekali)
-     Tab       → Dashboard · [Rapor] · Tindak lanjut · [Per orang] · Komentar · Pertanyaan · Kirim
+     Tab       → Dashboard · [Rapor] · Tindak lanjut · [Per orang] · Komentar · Hasil per pertanyaan · Daftar pertanyaan · Kirim
+                 (Daftar pertanyaan = isi formulir; HR bisa mengubahnya langsung — components/pulse/question-editor.tsx)
 
    Pola HRIS survei (Culture Amp, Peakon, Lattice): satu siklus per bulan → link isi → angka utama & tren →
    rincian per kelompok → komentar bertema → maksimal 3 fokus → tindak lanjut → kabari balik.
@@ -14,13 +15,13 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, Button, Card, cn, inputClass } from "@/components/app-shell";
 import { toast } from "@/components/toast";
 import { useRole } from "@/lib/roles";
 import {
   deleteAction, loadActions, loadCampaigns, loadConclusions, loadEmployeeNames, loadInsight, loadRaisers, loadResponses, loadSegments,
-  loadSpgCountBySpv, loadSummary, loadSurveys, loadThemes, periodLabel, saveAction, signals as buildSignals,
+  loadSpgCountBySpv, loadSummary, loadSurveys, loadThemes, nextPeriod, periodLabel, saveAction, signals as buildSignals,
   type Campaign, type Conclusion, type PeriodSummary, type SegmentPeriod, type StoredInsight, type Survey, type SurveyAction, type SurveyResponse, type ThemePeriod,
 } from "@/lib/rr/pulse";
 import type { InsightContent } from "@/lib/rr/pulse-insight";
@@ -32,12 +33,13 @@ import { PulseDashboard, SpgDashboard } from "@/components/pulse/dashboards";
 import { Details } from "@/components/pulse/details";
 import { Ikhtisar } from "@/components/pulse/ikhtisar";
 import { People } from "@/components/pulse/people";
+import { QuestionEditor } from "@/components/pulse/question-editor";
 import { ResponseBrowser } from "@/components/pulse/responses";
 import { Report360 } from "@/components/pulse/report-360";
 import { SpvReport } from "@/components/pulse/spv-report";
 import { confirmDialog } from "@/lib/dialog";
 
-type Tab = "dash" | "rapor" | "tindak" | "orang" | "komentar" | "jawaban" | "detail" | "kirim";
+type Tab = "dash" | "rapor" | "tindak" | "orang" | "komentar" | "jawaban" | "detail" | "daftar" | "kirim";
 const SEGMENT_LABEL: Record<string, string> = { tenure: "Lama kerja", spv: "SPV area", jabatan: "Kelompok jabatan", divisi: "Divisi" };
 const GUIDE_KEY = "pulse-guide-hidden";
 const HOME = "ikhtisar";
@@ -64,6 +66,15 @@ export default function PulsePage() {
   const [roster, setRoster] = useState<Record<string, number>>({});
   const [conclusions, setConclusions] = useState<Conclusion[]>([]);
   const [employeeNames, setEmployeeNames] = useState<string[]>([]);
+  // Editor pertanyaan punya perubahan yang belum disimpan: pindah tab/survei ditanyakan dulu.
+  const editorDirty = useRef(false);
+  const onEditorDirty = useCallback((d: boolean) => { editorDirty.current = d; }, []);
+  const leaveEditor = async () => {
+    if (!editorDirty.current) return true;
+    if (!(await confirmDialog("Perubahan pertanyaan belum disimpan. Tinggalkan dan buang perubahannya?", { yes: "Buang perubahan", danger: true }))) return false;
+    editorDirty.current = false;
+    return true;
+  };
 
   useEffect(() => {
     try { setGuideHidden(localStorage.getItem(GUIDE_KEY) === "1"); } catch { setGuideHidden(false); }
@@ -121,7 +132,8 @@ export default function PulsePage() {
   const commentCount = responses.filter((r) => r.period === period && !r.excluded).length;
 
   const hideGuide = (v: boolean) => { setGuideHidden(v); try { localStorage.setItem(GUIDE_KEY, v ? "1" : "0"); } catch { /* abaikan */ } };
-  const open = (id: string) => {
+  const open = async (id: string) => {
+    if (!(await leaveEditor())) return;
     const s = surveys.find((x) => x.id === id);
     setView(id); setPeriod(""); setShowArchive(false);
     setTab(s?.config.kind === "360" ? "rapor" : s?.config.kind === "archive" ? "detail" : "dash");
@@ -160,7 +172,7 @@ export default function PulsePage() {
   });
 
   const tabs: [Tab, string][] = kind === "360" ? [
-    ["rapor", "Rapor 360"], ["komentar", "Komentar"], ["jawaban", "Jawaban lengkap"], ["detail", "Pertanyaan"], ["kirim", "Kirim survei"],
+    ["rapor", "Rapor 360"], ["komentar", "Komentar"], ["jawaban", "Jawaban lengkap"], ["detail", "Hasil per pertanyaan"], ["daftar", "Daftar pertanyaan"], ["kirim", "Kirim survei"],
   ] : kind === "archive" ? [
     ["detail", "Hasil survei"], ["komentar", "Komentar"], ["jawaban", "Jawaban lengkap"],
   ] : [
@@ -169,11 +181,17 @@ export default function PulsePage() {
     ["tindak", `Tindak lanjut (${openCount})`],
     ...(isHr && kind === "pulse" ? [["orang", "Per orang & apresiasi"] as [Tab, string]] : []),
     ...(isHr ? [["komentar", "Komentar"] as [Tab, string], ["jawaban", "Jawaban lengkap"] as [Tab, string]] : []),
-    ["detail", "Pertanyaan"],
+    ["detail", "Hasil per pertanyaan"],
+    ["daftar", "Daftar pertanyaan"],
     ...(isHr ? [["kirim", "Kirim survei"] as [Tab, string]] : []),
   ];
   const visibleTabs = tabs.filter(([k]) => (k !== "komentar" && k !== "jawaban") || isHr);
   const current = summary.find((p) => p.period === period);
+  // Formulir yang sedang/akan dipakai: link terbuka terbaru, kalau belum ada = bulan link berikutnya.
+  const openCampaign = campaigns
+    .filter((c) => c.status === "open" && (!c.closes_at || new Date(c.closes_at) > new Date()))
+    .sort((a, b) => b.period.localeCompare(a.period))[0];
+  const formPeriod = openCampaign?.period ?? (survey ? nextPeriod(survey, summary, campaigns) : "");
   const dashProps = survey ? {
     survey, summary, period, setPeriod, themes, segmentsBy, targetCount: campaign?.target_count ?? null, signals: sig,
     insight, setInsight, isHr, onAddAction: fromInsight,
@@ -187,7 +205,7 @@ export default function PulsePage() {
         <>
           <div className="flex flex-wrap items-end justify-between gap-3">
             <nav aria-label="Survei" className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
-              <button type="button" onClick={() => { setView(HOME); setShowArchive(false); }}
+              <button type="button" onClick={async () => { if (!(await leaveEditor())) return; setView(HOME); setShowArchive(false); }}
                 className={cn("rounded-md px-3 py-1.5 text-sm", view === HOME ? "bg-blue-600 font-medium text-white" : "text-slate-600 dark:text-slate-300")}>Ikhtisar</button>
               {main.map((s) => (
                 <button key={s.id} type="button" onClick={() => open(s.id)}
@@ -256,7 +274,7 @@ export default function PulsePage() {
               {kind === "archive" && <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">Arsip pembanding: {survey.config.who}. Pertanyaannya berbeda dari Feedback SPG Bulanan, jadi angkanya tidak digabung.</p>}
               <div className="flex gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800">
                 {visibleTabs.map(([k, label]) => (
-                  <button key={k} type="button" onClick={() => setTab(k)}
+                  <button key={k} type="button" onClick={async () => { if (k !== tab && !(await leaveEditor())) return; setTab(k); }}
                     className={cn("-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm", tab === k ? "border-blue-600 font-medium text-blue-700 dark:text-blue-300" : "border-transparent text-slate-500")}>
                     {label}{k === "komentar" && commentCount ? ` (${commentCount})` : ""}
                   </button>
@@ -279,6 +297,11 @@ export default function PulsePage() {
                     conclusions={kind === "360" || kind === "archive" ? undefined : conclusions} onConclusionSaved={() => loadConclusions(survey.id).then(setConclusions)} insight={insight} />}
                   {tab === "jawaban" && isHr && <ResponseBrowser key={survey.id} survey={survey} responses={responses} period={period || periodOf(responses)} onChanged={reload} />}
                   {tab === "detail" && <Details survey={survey} current={kind === "archive" ? summary.at(-1) : current} />}
+                  {tab === "daftar" && formPeriod && (
+                    <QuestionEditor key={survey.id} survey={survey} canEdit={canEdit} period={formPeriod}
+                      openLink={openCampaign ? { period: openCampaign.period, answered: summary.find((p) => p.period === openCampaign.period)?.n ?? 0 } : null}
+                      onSaved={() => loadSurveys().then(setSurveys).catch(() => {})} onDirtyChange={onEditorDirty} />
+                  )}
                   {tab === "kirim" && isHr && <Campaigns survey={survey} summary={summary} campaigns={campaigns} reload={reload} />}
                 </div>
               )}
