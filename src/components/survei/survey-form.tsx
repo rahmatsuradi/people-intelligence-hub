@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isValidContact, isVisible, maxChoicesOf, type AnswerValue, type SurveyQuestion } from "@/lib/rr/pulse";
-import { clearDraft, draftKey, loadDraft, saveDraft, type SurveyDraft } from "@/lib/rr/survey-draft";
+import { clearDraft, draftKey, fitAnswers, loadDraft, saveDraft, type SurveyDraft } from "@/lib/rr/survey-draft";
 
-interface FormData {
+export interface SurveyFormData {
   title: string; description: string | null; periodLabel: string; closesAt: string | null; questions: SurveyQuestion[];
   outlets?: string[]; privacyNote?: string; contactNote?: string | null;
 }
@@ -19,8 +19,33 @@ const input = "w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5
 /** localStorage bisa melempar galat bila browser memblokirnya; formulir tetap harus jalan tanpa draf. */
 const browserStore = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
 
-export function SurveyForm({ token, invite }: { token: string; invite?: string }) {
-  const [data, setData] = useState<FormData | null>(null);
+type Section = [string, SurveyQuestion[]];
+
+// Langkah 0 = identitas; berikutnya satu bagian (section) per langkah — nyaman di HP. Bagian yang
+// semua pertanyaannya gugur (360: blok diri sendiri) dilewati, bukan ditampilkan sebagai layar kosong.
+// Pertanyaan yang syaratnya belum dijawab masih dihitung, supaya jumlah langkah tidak melompat.
+function buildSections(questions: SurveyQuestion[], answers: Record<string, AnswerValue>): Section[] {
+  const m = new Map<string, SurveyQuestion[]>();
+  for (const q of questions) m.set(q.section ?? "Pertanyaan", [...(m.get(q.section ?? "Pertanyaan") ?? []), q]);
+  return [...m.entries()].filter(([, qs]) => qs.some((q) => isVisible(q, answers) || (!!q.showIf && !q.hidden && answers[q.showIf.key] === undefined)));
+}
+
+/** Langkah pertama (1 = bagian pertama) yang masih punya pertanyaan wajib tanpa jawaban. */
+function firstGap(sections: Section[], answers: Record<string, AnswerValue>): { step: number; keys: string[] } | null {
+  for (let i = 0; i < sections.length; i++) {
+    const keys = sections[i][1].filter((q) => isVisible(q, answers) && q.required && answers[q.key] === undefined).map((q) => q.key);
+    if (keys.length) return { step: i + 1, keys };
+  }
+  return null;
+}
+
+/**
+ * `preview` = pratinjau untuk HR (editor pertanyaan): formulir dibangun dari definisi yang belum
+ * disimpan, tidak memanggil server, tidak menyimpan draf, langkah identitas boleh dilewati, dan
+ * tombol kirim tidak mengirim apa pun.
+ */
+export function SurveyForm({ token, invite, preview }: { token: string; invite?: string; preview?: SurveyFormData }) {
+  const [data, setData] = useState<SurveyFormData | null>(preview ?? null);
   const [loadError, setLoadError] = useState<{ text: string; retry: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
@@ -28,6 +53,8 @@ export function SurveyForm({ token, invite }: { token: string; invite?: string }
   const [contact, setContact] = useState("");
   const [answers, setAnswers] = useState<Record<string, AnswerValue>>({});
   const [missing, setMissing] = useState<string[]>([]);
+  // Pertanyaan yang jawabannya dibuang karena HR mengubah pilihannya (lihat fitAnswers).
+  const [reask, setReask] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [done, setDone] = useState(false);
@@ -48,35 +75,33 @@ export function SurveyForm({ token, invite }: { token: string; invite?: string }
     setRestored(Object.keys(d.answers).length > 0);
   }, []);
 
+  const formUrl = `/api/survei?token=${encodeURIComponent(token)}${invite ? `&u=${encodeURIComponent(invite)}` : ""}`;
+
   useEffect(() => {
-    fetch(`/api/survei?token=${encodeURIComponent(token)}${invite ? `&u=${encodeURIComponent(invite)}` : ""}`)
+    if (preview) return; // pratinjau: data sudah diisi dari awal, tidak memanggil server
+    fetch(formUrl)
       .then(async (r) => {
         const j = await r.json().catch(() => null);
         if (!r.ok || !j) { setLoadError(j?.error ? { text: j.error, retry: r.status === 429 || r.status >= 500 } : { text: NET_ERROR, retry: true }); return; }
         setData(j);
         if (j.inviteName) setName((n) => n || j.inviteName);
         // Lanjutkan isian yang terhenti (halaman dimuat ulang saat berpindah aplikasi di HP).
+        // Draf disesuaikan dulu dengan formulir terbaru: HR bisa saja mengubah pertanyaannya.
         const store = browserStore();
-        const draft = store && loadDraft(store, key);
+        const saved = store && loadDraft(store, key);
+        const draft = saved && { ...saved, answers: fitAnswers(j.questions ?? [], saved.answers).answers };
         if (draft && hasContent(draft)) { if (invite) restore(draft); else setPendingDraft(draft); }
       })
       .catch(() => setLoadError({ text: NET_ERROR, retry: true }));
-  }, [token, invite, key, attempt, restore]);
+  }, [formUrl, invite, key, attempt, restore, preview]);
 
   useEffect(() => {
-    if (!data || done || pendingDraft) return;
+    if (!data || done || pendingDraft || preview) return;
     const store = browserStore();
     if (store) saveDraft(store, key, { step, name, contact, answers });
-  }, [data, done, pendingDraft, key, step, name, contact, answers]);
+  }, [data, done, pendingDraft, preview, key, step, name, contact, answers]);
 
-  // Langkah 0 = identitas; berikutnya satu bagian (section) per langkah — nyaman di HP. Bagian yang
-  // semua pertanyaannya gugur (360: blok diri sendiri) dilewati, bukan ditampilkan sebagai layar kosong.
-  // Pertanyaan yang syaratnya belum dijawab masih dihitung, supaya jumlah langkah tidak melompat.
-  const sections = useMemo(() => {
-    const m = new Map<string, SurveyQuestion[]>();
-    for (const q of data?.questions ?? []) m.set(q.section ?? "Pertanyaan", [...(m.get(q.section ?? "Pertanyaan") ?? []), q]);
-    return [...m.entries()].filter(([, qs]) => qs.some((q) => isVisible(q, answers) || (!!q.showIf && !q.hidden && answers[q.showIf.key] === undefined)));
-  }, [data, answers]);
+  const sections = useMemo(() => buildSections(data?.questions ?? [], answers), [data, answers]);
   const total = sections.length + 1;
   const at = Math.min(step, sections.length); // draf lama atau jawaban yang berubah bisa menyisakan langkah di luar daftar
 
@@ -92,8 +117,8 @@ export function SurveyForm({ token, invite }: { token: string; invite?: string }
   if (done) {
     return (
       <div className={box}>
-        <p className="text-lg font-semibold text-slate-900 dark:text-white">Terima kasih, {name.split(" ")[0]}!</p>
-        <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Jawabanmu sudah tersimpan. {data.privacyNote}</p>
+        <p className="text-lg font-semibold text-slate-900 dark:text-white">Terima kasih{name.trim() ? `, ${name.split(" ")[0]}` : ""}!</p>
+        <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{preview ? "Ini pratinjau — tidak ada jawaban yang dikirim atau disimpan." : `Jawabanmu sudah tersimpan. ${data.privacyNote ?? ""}`}</p>
       </div>
     );
   }
@@ -122,6 +147,7 @@ export function SurveyForm({ token, invite }: { token: string; invite?: string }
   const visibleIn = (qs: SurveyQuestion[]) => qs.filter((q) => isVisible(q, answers));
   const checkStep = (): boolean => {
     if (at === 0) {
+      if (preview) { setMissing([]); return true; }
       const miss = [...(name.trim().length >= 2 ? [] : ["__name"]), ...(isValidContact(contact) ? [] : ["__contact"])];
       setMissing(miss);
       return miss.length === 0;
@@ -132,8 +158,37 @@ export function SurveyForm({ token, invite }: { token: string; invite?: string }
   };
   const next = () => { if (checkStep()) { setStep(at + 1); window.scrollTo({ top: 0, behavior: "smooth" }); } };
 
+  const goTo = (s: number) => { setStep(s); window.scrollTo({ top: 0, behavior: "smooth" }); };
+
+  /**
+   * Server menolak kiriman (400). Bila penyebabnya HR baru mengubah pertanyaan saat orang ini
+   * sedang mengisi, muat formulir terbaru, buang jawaban yang tidak berlaku lagi, dan bawa
+   * pengisi ke pertanyaan yang perlu dijawab ulang. `false` = formulirnya tidak berubah.
+   */
+  const refreshForm = async (): Promise<boolean> => {
+    const r = await fetch(formUrl).catch(() => null);
+    const j = r?.ok ? ((await r.json().catch(() => null)) as SurveyFormData | null) : null;
+    if (!j?.questions || JSON.stringify(j.questions) === JSON.stringify(data.questions)) return false;
+    const fit = fitAnswers(j.questions, answers);
+    const secs = buildSections(j.questions, fit.answers);
+    const gap = firstGap(secs, fit.answers);
+    const reaskStep = secs.findIndex(([, qs]) => qs.some((q) => fit.changed.includes(q.key))) + 1;
+    setData(j);
+    setAnswers(fit.answers);
+    setReask(fit.changed);
+    setMissing(gap?.keys ?? []);
+    goTo(gap?.step ?? (reaskStep || secs.length));
+    setSendError("HR baru saja memperbarui formulir ini. Jawabanmu yang lain tetap ada — periksa pertanyaan yang ditandai, lalu kirim lagi.");
+    return true;
+  };
+
   const submit = async () => {
     if (submitting.current || !checkStep()) return;
+    if (preview) { setDone(true); return; }
+    // Semua langkah diperiksa, bukan hanya yang terakhir: draf yang dipulihkan bisa melompati
+    // pertanyaan wajib yang baru ditambahkan HR di langkah sebelumnya.
+    const gap = firstGap(sections, answers);
+    if (gap) { setMissing(gap.keys); goTo(gap.step); setSendError("Masih ada pertanyaan wajib yang belum dijawab."); return; }
     submitting.current = true;
     setSending(true); setSendError("");
     // Hanya jawaban untuk pertanyaan yang sedang tampil yang dikirim.
@@ -142,7 +197,11 @@ export function SurveyForm({ token, invite }: { token: string; invite?: string }
     try {
       const r = await fetch("/api/survei", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, invite, name, contact, answers: payload, website }) });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) { setSendError(j.error ?? "Gagal mengirim. Coba lagi."); return; }
+      if (!r.ok) {
+        if (r.status === 400 && (await refreshForm())) return;
+        setSendError(j.error ?? "Gagal mengirim. Coba lagi.");
+        return;
+      }
       const store = browserStore();
       if (store) clearDraft(store, key);
       setDone(true);
@@ -184,6 +243,7 @@ export function SurveyForm({ token, invite }: { token: string; invite?: string }
             {q.help && <p className="text-xs text-slate-500">{q.help}</p>}
             {q.type === "multi" && <p className="text-xs text-slate-400">{maxChoicesOf(q) ? `Pilih paling banyak ${maxChoicesOf(q)}` : "Boleh pilih lebih dari satu"}</p>}
             <div className="mt-3"><Field q={q} value={answers[q.key]} onChange={(v) => set(q.key, v)} suggestions={q.suggest === "outlets" ? data.outlets : undefined} /></div>
+            {reask.includes(q.key) && answers[q.key] === undefined && <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">Pilihan di pertanyaan ini baru saja diubah — pilih lagi.</p>}
             {missing.includes(q.key) && <p className="mt-2 text-xs text-red-600">Wajib diisi.</p>}
           </div>
         ))

@@ -12,7 +12,12 @@
 --   - Pertanyaan lama TIDAK dihapus: `hidden` + section "Arsip", supaya jawaban lama tetap
 --     terbaca di laporan. happiness & stress_freq tidak berubah supaya tren tidak putus.
 -- Kunci sama dengan Pulse Rica Rico (happiness, stress_freq, appreciated_names) karena
--- dashboard /pulse membaca kunci itu. Aman dijalankan ulang (upsert per tenant + key).
+-- dashboard /pulse membaca kunci itu. Upsert per tenant + key.
+--
+-- ⚠️ SEJAK DESEMBER 2026 PERTANYAAN DISUNTING HR DI WEB (/pulse → Daftar pertanyaan).
+-- Sumber kebenaran = kolom pi_surveys.questions di database, BUKAN file ini. Menjalankan
+-- ulang file ini MENIMPA semua perubahan yang dibuat HR di web. Pakai hanya untuk database
+-- Lencir yang baru dibuat; untuk database yang sudah berjalan, sunting lewat web.
 -- ============================================================
 
 insert into public.pi_surveys (tenant_id, key, title, description, audience, cadence, headline, segments, source, config, questions)

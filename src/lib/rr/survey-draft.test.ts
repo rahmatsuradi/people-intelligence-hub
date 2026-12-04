@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { clearDraft, DRAFT_MAX_AGE_MS, draftKey, loadDraft, saveDraft } from "./survey-draft";
-import { maxChoicesOf, validateSubmission, type SurveyQuestion } from "./pulse";
+import { clearDraft, DRAFT_MAX_AGE_MS, draftKey, fitAnswers, loadDraft, saveDraft } from "./survey-draft";
+import { maxChoicesOf, questionsForPeriod, validateSubmission, type SurveyQuestion } from "./pulse";
 
 const memory = () => {
   const m = new Map<string, string>();
@@ -37,6 +37,44 @@ describe("draf formulir", () => {
     expect(() => saveDraft(ditolak, "k", draft)).not.toThrow();
     expect(loadDraft(ditolak, "k")).toBeNull();
     expect(() => clearDraft(ditolak, "k")).not.toThrow();
+  });
+});
+
+describe("jawaban disesuaikan saat HR mengubah formulir yang sedang terbuka", () => {
+  const P = "2026-12-01";
+  // Sebelum diubah: semua pilihan ditawarkan. Sesudah: "Belum" berhenti ditawarkan (until bulan lalu),
+  // skala dipersempit, "Lainnya" di pilihan ganda dibuang, satu pertanyaan diarsipkan, satu wajib baru.
+  const after: SurveyQuestion[] = [
+    { key: "status", label: "Sudah ditindaklanjuti?", type: "choice", required: true, options: [{ value: "Sudah" }, { value: "Belum", until: "2026-11-01" }, { value: "Sebagian" }] },
+    { key: "nilai", label: "Nilai", type: "scale", min: 1, max: 4, required: true },
+    { key: "alasan", label: "Alasan? (pilih maksimal 2)", type: "multi", options: [{ value: "a" }, { value: "b" }, { value: "c", until: "2026-11-01" }, { value: "d" }] },
+    { key: "cerita", label: "Cerita", type: "text" },
+    { key: "lama", label: "Pertanyaan lama", type: "text", hidden: true },
+    { key: "baru", label: "Pertanyaan wajib baru", type: "choice", required: true, options: [{ value: "Ya" }, { value: "Tidak" }] },
+  ];
+  const shown = questionsForPeriod(after, P).filter((q) => !q.hidden); // yang dikirim server ke formulir
+
+  it("jawaban yang masih berlaku dipertahankan apa adanya", () => {
+    const answers = { status: "Sudah", nilai: 3, alasan: ["a", "b"], cerita: "aman" };
+    expect(fitAnswers(shown, answers)).toEqual({ answers, changed: [] });
+  });
+  it("pilihan yang tidak ditawarkan lagi, nilai di luar skala, dan pilihan ganda yang tersentuh dibuang untuk dipilih ulang", () => {
+    const r = fitAnswers(shown, { status: "Belum", nilai: 5, alasan: ["a", "c"], cerita: "x" });
+    expect(r.answers).toEqual({ cerita: "x" });
+    expect(r.changed).toEqual(["status", "nilai", "alasan"]);
+  });
+  it("jawaban untuk pertanyaan yang diarsipkan dibuang diam-diam (tidak perlu dijawab ulang)", () => {
+    expect(fitAnswers(shown, { lama: "teks", cerita: "x" })).toEqual({ answers: { cerita: "x" }, changed: [] });
+  });
+  it("melewati batas pilihan yang baru = pilih ulang", () => {
+    expect(fitAnswers(shown, { alasan: ["a", "b", "d"] }).changed).toEqual(["alasan"]);
+    expect(fitAnswers(shown, { alasan: ["a", "d"] }).changed).toEqual([]);
+  });
+  it("hasilnya lolos validasi server begitu pertanyaan wajib yang baru dijawab", () => {
+    const fit = fitAnswers(shown, { status: "Belum", nilai: 2, alasan: ["c"], lama: "teks" });
+    expect(validateSubmission({ questions: questionsForPeriod(after, P) }, fit.answers).errors.length).toBeGreaterThan(0);
+    const filled = { ...fit.answers, status: "Sebagian", baru: "Ya" };
+    expect(validateSubmission({ questions: questionsForPeriod(after, P) }, filled)).toEqual({ answers: filled, errors: [] });
   });
 });
 
