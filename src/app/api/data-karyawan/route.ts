@@ -19,7 +19,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { builtinUnits } from "@/lib/kantorku/template";
 import { mapBank } from "@/lib/kantorku/map";
 import {
-  DOC_KINDS, DOC_MAX_BYTES, DOC_MIME, INTAKE_FIELDS, bankOptions, maskTail, validateIntake, type DocKind,
+  DOC_KINDS, DOC_MAX_BYTES, DOC_MIME, INTAKE_FIELDS, bankOptions, formDepartments, maskTail, validateIntake, type DocKind,
 } from "@/lib/kantorku/intake";
 import { checkAgainstKtp, mergeKtpFlags, needsConfirmation, type KtpCheckRecord, type KtpReading } from "@/lib/kantorku/ktp-check";
 import { KTP_IMAGE_MIME, readKtpImage } from "@/lib/kantorku/ktp-ocr";
@@ -119,7 +119,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     mode: link!.employee_id ? "pribadi" : "umum",
     fields: INTAKE_FIELDS,
-    departments: builtinUnits()?.departments ?? [],
+    departments: formDepartments(builtinUnits()?.departments ?? []),
     banks: bankOptions(),
     outlets: ((outlets ?? []) as { name: string }[]).map((o) => o.name),
     prefill, recorded, docs,
@@ -158,7 +158,7 @@ export async function POST(request: NextRequest) {
   // Link pribadi: field yang sudah tercatat di master boleh dikosongkan (= tidak berubah).
   const cur = link!.employee_id ? await currentValues(link!.employee_id) : null;
   const keep = new Set(Object.keys(cur?.values ?? {}));
-  const { clean, errors } = validateIntake(body.answers ?? {}, { departments: builtinUnits()?.departments ?? [] }, keep);
+  const { clean, errors } = validateIntake(body.answers ?? {}, { departments: formDepartments(builtinUnits()?.departments ?? []) }, keep);
 
   // Dokumen: wajib kecuali sudah ada di master. Diperiksa jenis & ukurannya di sini, bukan di browser.
   const files: Partial<Record<DocKind, { bytes: Buffer; type: string }>> = {};
