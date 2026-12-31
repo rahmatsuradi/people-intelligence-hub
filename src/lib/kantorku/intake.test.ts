@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bankOptions, buildApplyPatch, diffWithMaster, INTAKE_FIELDS, matchOutlet, maskTail, suggestPtkp, validateIntake } from "./intake";
+import { bankOptions, buildApplyPatch, diffWithMaster, formDepartments, GENERAL_LOCATIONS, INTAKE_FIELDS, matchOutlet, maskTail, suggestPtkp, validateIntake } from "./intake";
 
 const CTX = { departments: ["SPG", "Produksi", "Admin Finance"] };
 const NOW = new Date("2026-11-17T03:00:00Z");
@@ -38,6 +38,21 @@ describe("validateIntake", () => {
   it("setiap field punya section yang dikenal", () => {
     expect(INTAKE_FIELDS.every((f) => f.section)).toBe(true);
     expect(new Set(INTAKE_FIELDS.map((f) => f.key)).size).toBe(INTAKE_FIELDS.length);
+  });
+});
+
+describe("karyawan keliling outlet", () => {
+  it("bisa memilih divisi Stock Control Outlet dan lokasi Mobile / Keliling", () => {
+    const departments = formDepartments(CTX.departments);
+    const a = { ...full(), position: "Stock Control Outlet", department: "Stock Control Outlet", outlet: "Mobile / Keliling" };
+    const { clean, errors } = validateIntake(a, { departments }, new Set(), NOW);
+    expect(errors).toEqual({});
+    expect(clean).toMatchObject({ department: "Stock Control Outlet", outlet: "Mobile / Keliling" });
+    expect(GENERAL_LOCATIONS).toContain("Mobile / Keliling");
+  });
+  it("tanpa template KantorKu daftar divisi tetap kosong (diisi bebas), dan tidak ada yang ganda", () => {
+    expect(formDepartments([])).toEqual([]);
+    expect(formDepartments(["Stock Control Outlet"])).toEqual(["Stock Control Outlet"]);
   });
 });
 
