@@ -760,6 +760,19 @@ export interface Leader360 {
 
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
+/** Judul bagian penilaian satu orang di formulir 360: "Penilaian untuk <nama>", berisi kunci p<n>_…. */
+export const BLOCK_PREFIX = "Penilaian untuk ";
+
+/** Blok → nama: pengaturan survei, dilengkapi dari judul bagian untuk blok yang belum dipetakan di sana. */
+export function targets360(config: SurveyConfig, questions: Pick<SurveyQuestion, "key" | "section">[]): Record<string, string | null> {
+  const out: Record<string, string | null> = { ...(config.targets ?? {}) };
+  for (const q of questions) {
+    const m = /^p(\d+)_/.exec(q.key);
+    if (m && q.section?.startsWith(BLOCK_PREFIX) && !(`b${m[1]}` in out)) out[`b${m[1]}`] = q.section.slice(BLOCK_PREFIX.length).trim();
+  }
+  return out;
+}
+
 /**
  * Rapor 360 dari jawaban mentah (khusus HR). Penilaian diri (penilai = orang yang dinilai)
  * DIPISAH dari rata-rata rekan — kalau ikut dirata-ratakan, orang yang menilai dirinya 5

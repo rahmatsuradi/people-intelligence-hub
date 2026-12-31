@@ -21,7 +21,7 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 import { supabase } from "../supabase";
-import { periodLabel, type QuestionType, type SurveyOption, type SurveyQuestion } from "./pulse";
+import { BLOCK_PREFIX, periodLabel, type QuestionType, type SurveyOption, type SurveyQuestion } from "./pulse";
 
 export const TYPE_LABEL: Record<QuestionType, string> = {
   choice: "Pilih satu", multi: "Pilih beberapa", scale: "Skala angka", text: "Isian teks",
@@ -229,6 +229,52 @@ export function restoreQuestion(questions: SurveyQuestion[], key: string, period
   const after = sec ? sec.keys.at(-1) : view.sections.at(-1)?.keys.at(-1);
   const i = after ? rest.findIndex((x) => x.key === after) + 1 : rest.length;
   return normalizeOrder([...rest.slice(0, i), back, ...rest.slice(i)], period);
+}
+
+/* ─── 360: bagian penilaian per orang ─── */
+
+const RATER_KEY = "rater";
+const blockOf = (key: string) => Number(/^p(\d+)_/.exec(key)?.[1] ?? 0);
+const personBlocks = (questions: SurveyQuestion[], period: string) =>
+  questions.filter((q) => isAsked(q, period) && blockOf(q.key) > 0 && sectionOf(q).startsWith(BLOCK_PREFIX));
+
+/** Nama di daftar penilai yang belum punya bagian "Penilaian untuk …" (Leader dinilai di bagiannya sendiri). */
+export function missing360Targets(questions: SurveyQuestion[], period: string, leader?: string | null): string[] {
+  const blocks = personBlocks(questions, period);
+  if (!blocks.length) return []; // belum ada contoh bagian yang bisa disalin
+  const rated = new Set(blocks.map((q) => sectionOf(q).slice(BLOCK_PREFIX.length).trim().toLowerCase()));
+  const offered = questions.find((q) => q.key === RATER_KEY)?.options?.filter((o) => isOffered(o, period)) ?? [];
+  return offered.map((o) => o.value).filter((v) => v !== leader && !rated.has(v.trim().toLowerCase()));
+}
+
+/**
+ * Buat bagian penilaian untuk `name` dengan menyalin bagian yang pertanyaannya paling lengkap:
+ * kunci p<n> baru (tidak pernah memakai ulang nomor lama, termasuk `usedBlocks` dari pengaturan),
+ * nama di tulisan diganti, dan orang itu tidak ditanya soal dirinya sendiri.
+ */
+export function add360Block(questions: SurveyQuestion[], name: string, period: string, usedBlocks: string[] = []): SurveyQuestion[] {
+  if (!missing360Targets(questions, period).includes(name)) return questions;
+  const groups = new Map<number, SurveyQuestion[]>();
+  for (const q of personBlocks(questions, period)) groups.set(blockOf(q.key), [...(groups.get(blockOf(q.key)) ?? []), q]);
+  const [, template] = [...groups.entries()].sort((a, b) => b[1].length - a[1].length || b[0] - a[0])[0];
+  const n = 1 + Math.max(...questions.map((q) => blockOf(q.key)), ...usedBlocks.map((b) => Number(b.replace(/\D/g, "")) || 0));
+  const old = sectionOf(template[0]).slice(BLOCK_PREFIX.length).trim();
+  const oldName = new RegExp(`(?<![\\p{L}])${old.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}])`, "gu");
+  const rename = (s: string) => s.replace(oldName, () => name);
+
+  const copies = template.map((q) => {
+    const copy: SurveyQuestion = {
+      ...q, key: q.key.replace(/^p\d+_/, `p${n}_`), label: rename(q.label), section: `${BLOCK_PREFIX}${name}`,
+      showIf: { key: RATER_KEY, notIn: [name] },
+    };
+    if (copy.help) copy.help = rename(copy.help);
+    delete copy.since;
+    delete copy.until;
+    return copy;
+  });
+  const last = personBlocks(questions, period).at(-1)!.key;
+  const at = questions.findIndex((q) => q.key === last) + 1;
+  return normalizeOrder([...questions.slice(0, at), ...copies, ...questions.slice(at)], period);
 }
 
 /* ─── Pilihan jawaban ─── */
