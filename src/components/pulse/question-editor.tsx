@@ -12,8 +12,8 @@ import { SurveyForm, type SurveyFormData } from "@/components/survei/survey-form
 import { confirmDialog, promptDialog } from "@/lib/dialog";
 import { periodLabel, questionsForPeriod, surveyPrivacyNote, type QuestionType, type Survey, type SurveyQuestion } from "@/lib/rr/pulse";
 import {
-  SYSTEM_KEYS, TYPE_LABEL, addOption, addQuestion, archiveBlockers, archiveQuestion, blockingProblems, describeChanges, describeShowIf,
-  editorView, isAsked, isOffered, loadQuestionsVersion, moveOption, moveQuestion, moveSection, normalizeOrder, optionText, removeOption,
+  SYSTEM_KEYS, TYPE_LABEL, add360Block, addOption, addQuestion, archiveBlockers, archiveQuestion, blockingProblems, describeChanges, describeShowIf,
+  editorView, isAsked, isOffered, loadQuestionsVersion, missing360Targets, moveOption, moveQuestion, moveSection, normalizeOrder, optionText, removeOption,
   renameSection, reofferOption, restoreQuestion, saveQuestions, sectionOf, setOptionScore, setOptionText, showIfCandidates, updateQuestion,
   usesScores, type QuestionsVersion, type SurveyRefs,
 } from "@/lib/rr/survey-editor";
@@ -79,6 +79,12 @@ export function QuestionEditor({ survey, canEdit, period, openLink, onSaved, onD
   const askedCount = view.sections.reduce((n, s) => n + s.keys.length, 0);
   const sectionNames = view.sections.map((s) => s.name);
   const edit = (f: (qs: SurveyQuestion[]) => SurveyQuestion[]) => setDraft((qs) => f(qs));
+  const unrated = canEdit && survey.config.kind === "360" ? missing360Targets(draft, period, survey.config.leader) : [];
+
+  const addBlock = (name: string) => {
+    edit((qs) => add360Block(qs, name, period, Object.keys(survey.config.targets ?? {})));
+    toast(`Bagian "Penilaian untuk ${name}" dibuat. Belum disimpan — cek dulu, lalu klik "Simpan perubahan".`);
+  };
 
   const add = async (section: string | null) => {
     let name = section;
@@ -178,6 +184,16 @@ export function QuestionEditor({ survey, canEdit, period, openLink, onSaved, onD
           </div>
         )}
       </Card>
+
+      {unrated.length > 0 && (
+        <Card className="border-amber-200 dark:border-amber-900">
+          <p className="text-sm font-semibold text-slate-900 dark:text-white">Belum punya bagian penilaian</p>
+          <p className="mt-0.5 text-xs text-slate-500">Nama ini ada di daftar penilai, jadi bisa mengisi, tapi belum bisa dinilai. Tombol di bawah menyalin pertanyaan penilaian untuk orang tersebut.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {unrated.map((name) => <Button key={name} size="sm" onClick={() => addBlock(name)}>+ Buat penilaian untuk {name}</Button>)}
+          </div>
+        </Card>
+      )}
 
       {view.sections.map((sec, si) => (
         <Card key={sec.name}>

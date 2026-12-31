@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Button, Card, cn, inputClass } from "@/components/app-shell";
 import { toast } from "@/components/toast";
-import { build360, loadSurveys, periodLabel, saveSurveyConfig, type Survey, type SurveyResponse } from "@/lib/rr/pulse";
+import { BLOCK_PREFIX, build360, loadSurveys, periodLabel, saveSurveyConfig, targets360, type Survey, type SurveyResponse } from "@/lib/rr/pulse";
 import { heatClass, shortMonth } from "./charts";
 
 const PEER = ["teamwork", "problem", "sharing", "ownership", "teamlead"];
@@ -17,7 +17,7 @@ const heat = (x: number | null | undefined) => heatClass(x == null ? null : ((x 
 /** Rapor Feedback 360 SPV — khusus HR (survei ini tidak terlihat oleh owner). */
 export function Report360({ survey, responses, canEdit, onSaved }: { survey: Survey; responses: SurveyResponse[]; canEdit: boolean; onSaved: () => void }) {
   const cfg = survey.config;
-  const { leader, targets } = build360(cfg, responses.filter((r) => !r.excluded), PEER, LEADER, { peer: PEER_EXTRA, leader: LEADER_EXTRA });
+  const { leader, targets } = build360({ ...cfg, targets: targets360(cfg, survey.questions) }, responses.filter((r) => !r.excluded), PEER, LEADER, { peer: PEER_EXTRA, leader: LEADER_EXTRA });
   const leaderCols = [...LEADER, ...LEADER_EXTRA.filter((k) => survey.questions.some((q) => q.key === k))];
   const peerCols = [...PEER, ...PEER_EXTRA.filter((k) => survey.questions.some((q) => q.key.endsWith(`_${k}`)))];
   const counted = responses.filter((r) => !r.excluded);
@@ -32,7 +32,7 @@ export function Report360({ survey, responses, canEdit, onSaved }: { survey: Sur
   const [showRaters, setShowRaters] = useState(false);
   const who = (name: string) => (showRaters ? name : `Penilai ${String.fromCharCode(65 + Math.max(0, raterOrder.indexOf(name)))}`);
   // Blok yang namanya sudah tertulis di formulir ("Penilaian untuk Doni") tidak boleh dipetakan ulang di sini.
-  const fixedName = (b: string) => /^Penilaian untuk /.test(survey.questions.find((q) => q.key === `p${b.slice(1)}_teamwork`)?.section ?? "");
+  const fixedName = (b: string) => !!survey.questions.find((q) => q.key === `p${b.slice(1)}_teamwork`)?.section?.startsWith(BLOCK_PREFIX);
   const [map, setMap] = useState<Record<string, string>>(Object.fromEntries(Object.entries(cfg.targets ?? {}).map(([k, v]) => [k, v ?? ""])));
   const spvs = survey.questions.find((q) => q.key === "rater")?.options?.map((o) => o.value) ?? [];
 

@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { questionsForPeriod, validateSubmission, type SurveyQuestion } from "./pulse";
+import { build360, questionsForPeriod, targets360, validateSubmission, type SurveyQuestion } from "./pulse";
 import {
-  addOption, addQuestion, archiveBlockers, archiveQuestion, blockingProblems, definitionProblems, describeChanges, describeShowIf,
-  editorView, lockViolations, moveQuestion, moveSection, newKey, normalizeOrder, removeOption, renameSection, reofferOption,
+  add360Block, addOption, addQuestion, archiveBlockers, archiveQuestion, blockingProblems, definitionProblems, describeChanges, describeShowIf,
+  editorView, lockViolations, missing360Targets, moveQuestion, moveSection, newKey, normalizeOrder, removeOption, renameSection, reofferOption,
   restoreQuestion, setOptionScore, setOptionText, showIfCandidates, updateQuestion,
 } from "./survey-editor";
 
@@ -256,5 +256,41 @@ describe("penjaga terakhir", () => {
       : x.key === "happiness" ? { ...x, options: x.options!.slice(1).map((o, i) => (i === 0 ? { ...o, score: 5 } : o)) }
       : x);
     expect(lockViolations(def, changed).map((p) => p.code).sort()).toEqual(["lock_missing", "lock_option", "lock_scale", "lock_score", "lock_type"]);
+  });
+});
+
+describe("360: bagian penilaian untuk orang baru", () => {
+  const scale = (key: string, label: string, name: string): SurveyQuestion =>
+    ({ key, label, type: "scale", min: 1, max: 5, required: true, section: `Penilaian untuk ${name}`, showIf: { key: "rater", notIn: [name] } });
+  // Nama fiktif. SPV B punya butir paling lengkap dan baru mulai Oktober.
+  const def = (): SurveyQuestion[] => [
+    { key: "rater", label: "Nama kamu", type: "choice", required: true, section: "Penilai",
+      options: ["Leader", "SPV A", "SPV B", "SPV Baru", "SPV Keluar"].map((value) => ({ value, ...(value === "SPV Keluar" ? { until: "2026-09-01" } : {}) })) },
+    scale("p1_teamwork", "Kerja sama SPV A", "SPV A"),
+    { ...scale("p8_teamwork", "Kerja sama SPV B", "SPV B"), since: "2026-10-01" },
+    { ...scale("p8_integrity", "Apakah SPV B jujur?", "SPV B"), since: "2026-10-01" },
+    { key: "closing", label: "Catatan", type: "text", section: "Penutup" },
+  ];
+
+  it("mendeteksi yang ada di daftar penilai tapi belum dinilai; Leader dan yang keluar tidak dihitung", () => {
+    expect(missing360Targets(def(), P, "Leader")).toEqual(["SPV Baru"]);
+  });
+
+  it("menyalin bagian terlengkap dengan kunci baru, nama diganti, sebelum bagian penutup", () => {
+    const ed = add360Block(def(), "SPV Baru", P, ["b9"]);
+    expect(ed.map((x) => x.key)).toEqual(["rater", "p1_teamwork", "p8_teamwork", "p8_integrity", "p10_teamwork", "p10_integrity", "closing"]);
+    expect(q(ed, "p10_integrity")).toEqual({ ...scale("p10_integrity", "Apakah SPV Baru jujur?", "SPV Baru") });
+    expect(blockingProblems(def(), ed, P, { headline: [], segments: [] }).blocking).toEqual([]);
+    expect(missing360Targets(ed, P, "Leader")).toEqual([]);
+    expect(add360Block(ed, "SPV Baru", P)).toEqual(ed);
+  });
+
+  it("orang baru tidak ditanya soal dirinya, dan nilainya muncul di rapor tanpa mengubah pengaturan", () => {
+    const ed = add360Block(def(), "SPV Baru", P);
+    expect(validateSubmission({ questions: ed }, { rater: "SPV Baru" }).errors.join()).not.toMatch(/SPV Baru/);
+    expect(validateSubmission({ questions: ed }, { rater: "SPV A" }).errors.join()).toMatch(/SPV Baru/);
+    const config = { targets: { b1: "SPV A" } };
+    const out = build360({ ...config, targets: targets360(config, ed) }, [{ period: P, respondent_name: null, answers: { rater: "SPV A", p9_teamwork: 4 } }], ["teamwork"], []);
+    expect(out.targets.map((t) => [t.name, t.periods[P].avg])).toEqual([["SPV Baru", 4]]);
   });
 });
